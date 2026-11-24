@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<style>
+:root {
+  --canvas: #F5F5F6; --surface: #FFFFFF; --muted: #F5F5F5;
+  --border: #E9EAEB; --border-strong: #D5D7DA; --ink: #0A0D12;
+  --text2: #535862; --text3: #717680; --accent: #7F56D9;
+  --accent-soft: #F4F3FF; --accent-border: #D9D6FE;
+  --ok: #067647; --ok-bg: #ECFDF3; --danger: #B42318; --danger-bg: #FEF3F2;
+}
+* { box-sizing: border-box; }
+body {
+  font: 13px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  margin: 0; padding: 24px; background: var(--canvas); color: var(--ink);
+}
+h1 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+p { color: var(--text2); line-height: 1.5; margin: 0 0 16px; }
+.pill {
+  display: inline-block; font-size: 11px; font-weight: 500; padding: 2px 8px;
+  border-radius: 999px; background: var(--accent-soft); color: var(--accent);
+  border: 1px solid var(--accent-border); margin-bottom: 12px;
+}
+.pill.ok { background: var(--ok-bg); color: var(--ok); border-color: #ABEFC6; }
+.pill.err { background: var(--danger-bg); color: var(--danger); border-color: #FECDCA; }
+.box {
+  padding: 16px; border-radius: 12px; border: 1px solid var(--border);
+  background: var(--surface); margin: 16px 0;
+  box-shadow: 0 1px 2px rgba(10,13,18,.05);
+}
+button {
+  width: 100%; border: 0; border-radius: 8px; padding: 12px;
+  background: var(--ink); color: #fff; font: inherit; font-weight: 600;
+  cursor: pointer;
+}
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.secondary {
+  background: var(--surface); color: var(--ink);
+  border: 1px solid var(--border-strong); margin-top: 8px;
+}
+button:disabled { opacity: .5; cursor: default; }
+label { display: block; margin-top: 12px; }
+.mode label { margin-top: 8px; }
+#status { white-space: pre-wrap; font-size: 11px; color: var(--text2); margin-top: 12px; }
+progress { width: 100%; height: 8px; margin-top: 12px; accent-color: var(--ink); }
+small { color: var(--text3); font-size: 11px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<span class="pill" id="badge">Web Capture</span>
+<h1 id="title">Votre site, sur un canvas.</h1>
+<p id="intro">Importez <strong>bundle.json</strong> préparé par Web Capture, et les
+lots <strong>details_*.json</strong> éventuels (sélection multiple).</p>
+
+<div id="manual">
+<div class="box">
+  <input id="file" type="file" multiple accept=".json,application/json">
+  <div class="mode">
+    <label>
+      <input type="radio" name="mode" value="update" checked>
+      Mettre à jour l'import existant
+    </label>
+    <label>
+      <input type="radio" name="mode" value="new">
+      Créer une nouvelle version
+    </label>
+    <small>La mise à jour ne supprime rien et conserve vos textes modifiés.</small>
+  </div>
+  <label>
+    <input id="details" type="checkbox" checked>
+    Ajouter les planches détaillées
+  </label>
+</div>
+
+<button id="import" disabled>Importer dans Figma →</button>
+</div>
+<progress id="bar" value="0" max="1" hidden></progress>
+<p id="status">Aucun paquet sélectionné.</p>
+
+<script>
+const MAX_FILE = 180 * 1024 * 1024;
+const BRIDGE_PORTS = [47815, 47816, 47817];
+const PROBE_TIMEOUT_MS = 800;
+const BRIDGE_FILE = /^(bundle\.json|details_\d{3}\.json)$/;
+const $ = id => document.getElementById(id);
+const fileInput = $("file");
+const importButton = $("import");
+const status = $("status");
+const bar = $("bar");
+let files = [];
+let waiting = null;
+
+// bundle.json d'abord, puis details_001, details_002...
+function ordered(list) {
+  const rank = file => file.name === "bundle.json" ? "" : file.name;
+  return Array.from(list).sort((a, b) =>
+    rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0);
+}
+
+// Même contrôle pour un fichier choisi et pour un fichier reçu du pont.
+function checkBundle(bundle, name) {
+  if (!bundle || typeof bundle !== "object" || bundle.schema !== 1) {
+    throw new Error(
+      `${name} : paquet non reconnu ou schéma non pris en charge ` +
+      `(schema=${bundle && bundle.schema}).`
+    );
+  }
+}
+
+fileInput.addEventListener("change", () => {
+  files = ordered(fileInput.files);
+  importButton.disabled = true;
+  const tooBig = files.find(file => file.size > MAX_FILE);
+  if (!files.length) {
+    status.textContent = "Aucun paquet sélectionné.";
+  } else if (tooBig) {
+    files = [];
+    status.textContent =
+      `${tooBig.name} : fichier trop volumineux (limite de 180 Mio).`;
+  } else if (files.some(file => file.name === "export_manifest.json")) {
+    files = [];
+    status.textContent =
+      "Sélectionnez bundle.json (et details_*.json), pas le manifeste.";
+  } else {
+    status.textContent = `${files.length} fichier(s) prêt(s) : ` +
+      files.map(file => file.name).join(", ");
+    importButton.disabled = false;
+  }
+});
+
+function linksSummary(bundle) {
+  const links = bundle && bundle.export_info && bundle.export_info.links;
+  if (!links || typeof links !== "object") return "";
+  const included = Number(links.cross_included) || 0;
+  const menu = Number(links.cross_menu) || 0;
+  return `${included} liens transversaux dessinés, ${menu} liens de menu ` +
+    "non dessinés (comptés sur chaque carte).";
+}
+
+function send(bundle, mode, details) {
+  return new Promise((resolve, reject) => {
+    waiting = { resolve, reject };
+    parent.postMessage({
+      pluginMessage: { type: "import", bundle, mode, details }
+    }, "*");
+  });
+}
+
+importButton.addEventListener("click", async () => {
+  if (!files.length) return;
+  importButton.disabled = true;
+  bar.hidden = false;
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+  const details = $("details").checked;
+  let summary = "";
+  let linkText = "";
+
+  try {
+    for (let i = 0; i < files.length; i++) {
+      status.textContent = `Lecture de ${files[i].name} (${i + 1}/${files.length})…`;
+      let bundle = JSON.parse(await files[i].text());
+      checkBundle(bundle, files[i].name);
+      const links = linksSummary(bundle);
+      if (links) linkText = links;
+      // Un seul fichier en mémoire à la fois.
+      const result = await send(bundle, mode, details);
+      bundle = null;
+      summary = result.message;
+    }
+    status.textContent = linkText ? `${summary} ${linkText}` : summary;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    waiting = null;
+    bar.hidden = true;
+    importButton.disabled = false;
+  }
+});
+
+window.onmessage = event => {
+  const message = event.data && event.data.pluginMessage;
+  if (!message) return;
+  if (message.type === "progress") {
+    bar.max = message.total || 1;
+    bar.value = message.current || 0;
+    const lot = message.lot && message.lot.total > 1
+      ? `Fichier ${message.lot.index}/${message.lot.total} — ` : "";
+    status.textContent = lot + message.message;
+    return;
+  }
+  if (!waiting) { status.textContent = message.message; return; }
+  const pending = waiting;
+  waiting = null;
+  if (message.type === "error") pending.reject(new Error(message.message));
+  else pending.resolve(message);
+};
+
+/* ----------------------------------------------- pont local (auto-import) */
+
+async function getJson(url, timeoutMs) {
+  const controller = new AbortController();
+  const timer = timeoutMs ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const response = await fetch(url, {
+      cache: "no-store", credentials: "omit", mode: "cors",
+      signal: controller.signal
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const length = Number(response.headers && response.headers.get &&
+      response.headers.get("content-length"));
+    if (length > MAX_FILE) throw new Error("TOO_BIG");
+    return JSON.parse(await response.text());
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function validSession(session) {
+  return Boolean(session) && session.schema === 1 &&
+    Array.isArray(session.files) &&
+    session.files.every(f => f && BRIDGE_FILE.test(f.name)) &&
+    session.files.some(f => f.name === "bundle.json");
+}
+
+// Sonde les ports un par un ; retourne {base, session} ou null.
+async function probeBridge() {
+  for (const port of BRIDGE_PORTS) {
+    const base = `http://localhost:${port}`;
+    try {
+      const session = await getJson(`${base}/session`, PROBE_TIMEOUT_MS);
+      if (validSession(session)) return { base, session };
+    } catch (ignored) { /* port sans pont : suivant */ }
+  }
+  return null;
+}
+
+function bridgeNames(session) {
+  return session.files.map(f => f.name)
+    .sort((a, b) => (a === "bundle.json" ? "" : a) < (b === "bundle.json" ? "" : b) ? -1 : 1);
+}
+
+function showManual(reason) {
+  $("manual").hidden = false;
+  $("intro").hidden = false;
+  $("badge").className = "pill err";
+  $("badge").textContent = "Import manuel";
+  bar.hidden = true;
+  status.textContent = reason + "\nVous pouvez choisir les fichiers à la main.";
+}
+
+// Import automatique : mêmes messages que l'import par fichier.
+// Mode « update » : retrouve l'import du même site, sinon crée.
+async function autoImport(found) {
+  const { base, session } = found;
+  const names = bridgeNames(session);
+  $("manual").hidden = true;
+  $("intro").hidden = true;
+  $("title").textContent = "Paquet trouvé";
+  $("badge").className = "pill ok";
+  $("badge").textContent = "Pont local";
+  bar.hidden = false;
+  status.textContent =
+    `Paquet trouvé : ${session.site} · ${session.pages} pages — import en cours…`;
+  let summary = "";
+  let linkText = "";
+  try {
+    for (let i = 0; i < names.length; i++) {
+      const tooBig = session.files.find(f => f.name === names[i] && f.bytes > MAX_FILE);
+      if (tooBig) throw new Error(`${names[i]} : fichier trop volumineux (limite de 180 Mio).`);
+      status.textContent = `Réception de ${names[i]} (${i + 1}/${names.length})…`;
+      let bundle;
+      try {
+        bundle = await getJson(`${base}/files/${names[i]}`, 0);
+      } catch (error) {
+        if (error && error.message === "TOO_BIG") {
+          throw new Error(`${names[i]} : fichier trop volumineux (limite de 180 Mio).`);
+        }
+        throw new Error(
+          `Le pont local a expiré, a été fermé ou a refusé ${names[i]}. ` +
+          "Relancez « Ouvrir le projet › Figma » dans Web Capture."
+        );
+      }
+      checkBundle(bundle, names[i]);
+      const links = linksSummary(bundle);
+      if (links) linkText = links;
+      const result = await send(bundle, "update", true);
+      bundle = null;
+      summary = result.message;
+    }
+    $("title").textContent = "Import terminé";
+    status.textContent = `Import terminé (${names.length} fichier(s)). ${summary}` +
+      (linkText ? ` ${linkText}` : "");
+    bar.hidden = true;
+    return true;
+  } catch (error) {
+    showManual(error.message);
+    return false;
+  } finally {
+    waiting = null;
+  }
+}
+
+async function startBridge() {
+  const found = await probeBridge();
+  if (!found) return false;
+  return autoImport(found);
+}
+
+window.WebCaptureUI = { probeBridge, autoImport, startBridge, checkBundle };
+window.WebCaptureUI.ready = startBridge();
+</script>
+</body>
+</html>

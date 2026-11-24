@@ -1,0 +1,18 @@
+{
+  "name": "Web Capture",
+  "id": "REMPLACER_PAR_UN_ID_GENERE_PAR_FIGMA",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html",
+  "editorType": ["figma"],
+  "capabilities": [],
+  "networkAccess": {
+    "allowedDomains": ["none"],
+    "devAllowedDomains": [
+      "http://localhost:47815",
+      "http://localhost:47816",
+      "http://localhost:47817"
+    ],
+    "reasoning": "Aucun acces reseau en production. En developpement local uniquement : lecture (GET) du paquet que l'application Web Capture sert temporairement sur localhost (ports 47815-47817) pour l'importer sans choisir de fichier."
+  }
+}

@@ -1,0 +1,30 @@
+# Résultats d'exploration : captures et diagnostics de sites tiers
+# (volumineux, peuvent contenir des données sensibles) — jamais versionnés.
+output/
+data/
+
+# Environnements et dépendances
+.venv/
+web_report/node_modules/
+__pycache__/
+*.pyc
+
+# Références visuelles d'un auteur tiers (Dribbble) : gardées en local
+docs/design_ref/
+
+# Fichiers parasites connus (non supprimés, en attente de décision)
+c_geom.py
+web_report/ebmap.css
+web_report/{
+
+# Systèmes et éditeurs
+.DS_Store
+*.swp
+.idea/
+.vscode/
+.zed/
+
+# Journaux et fichiers temporaires
+*.log
+*.tmp
+manifest.v*.bak
